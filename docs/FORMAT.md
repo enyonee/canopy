@@ -347,7 +347,8 @@ entirely — `verify/run.mjs` sets it, so an app's checks control every schedule
   - `x-canopy-proxy-user` (the login) and `x-canopy-proxy-role` (an option of the role field) name the user. The row of
     that login is found, or created; its role is set from the header on every request. A role outside the options (the
     anonymous role included), a user without a role or a role without a user is 403. Neither header is the anonymous
-    visitor: the `anonymous` role, or nothing at all without one (403, never a redirect).
+    visitor: the `anonymous` role, or nothing at all without one (403, never a redirect). A header sent twice is
+    refused too (403; the secret twice, 401). The role is written straight to the store on every request, without events or audit.
   - `/login`, `/register`, `POST /logout` and `/api/login|register|logout` answer 404 and are not in the contract; the
     header shows the user without a sign-out button.
 

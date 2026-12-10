@@ -2,6 +2,7 @@
 // role in headers, and proves it is that proxy with the secret it handed the process at start (CANOPY_PROXY_SECRET).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { validate } from '../runtime/validate.mjs';
 import { serve } from '../runtime/server.mjs';
 import { proxyIdentity } from '../runtime/auth.mjs';
@@ -134,5 +135,36 @@ test('the password mode is untouched: proxy headers mean nothing there', async (
     assert.equal((await s.get('/login')).status, 200);
     assert.equal((await s.login('root@v2', 'root')).status, 303);
     assert.equal(JSON.parse((await s.get('/api/me')).html).role, 'admin');
+  } finally { s.close(); }
+});
+
+// fetch cannot repeat a header line; node:http can.
+const rawGet = (base, p, headers) => new Promise((resolve, reject) => {
+  const r = http.request(base + p, { headers }, (res) => { let b = ''; res.on('data', (c) => { b += c; }); res.on('end', () => resolve({ status: res.statusCode, body: b })); });
+  r.on('error', reject).end();
+});
+
+test('AC-09: a repeated user or role header is 403, a repeated secret 401, and nobody is created', async () => {
+  const s = await boot(tmpGraph(proxied()), { proxySecret: SECRET });
+  try {
+    const base = `http://127.0.0.1:${s.app.server.address().port}`;
+    const h = (o) => ({ 'x-canopy-proxy-secret': SECRET, 'x-canopy-proxy-user': 'a@x', 'x-canopy-proxy-role': 'owner', ...o });
+    assert.equal((await rawGet(base, '/api/me', h({ 'x-canopy-proxy-user': ['a@x', 'b@x'] }))).status, 403);
+    assert.equal((await rawGet(base, '/api/me', h({ 'x-canopy-proxy-role': ['owner', 'owner'] }))).status, 403);
+    assert.equal((await rawGet(base, '/api/me', h({ 'x-canopy-proxy-secret': [SECRET, SECRET] }))).status, 401);
+    assert.deepEqual(await s.app.store.list('Staff', {}), []);
+    assert.equal((await rawGet(base, '/api/me', h({}))).status, 200, 'the same request sent once is fine');
+  } finally { s.close(); }
+});
+
+test('AC-09: a seed error under proxy is told only to a request with the secret', async () => {
+  const g = proxied(); g.seed = { Bike: [{ nope: 1 }] };
+  const s = await boot(tmpGraph(g), { proxySecret: SECRET });
+  try {
+    const bad = await s.get('/', {});
+    assert.equal(bad.status, 401);
+    assert.doesNotMatch(bad.html, /nope|seed/i);
+    const ok = await s.get('/', as('m@x', 'manager'));
+    assert.equal(ok.status, 500);
   } finally { s.close(); }
 });

@@ -33,16 +33,18 @@ import { connectorEnv } from './deploy.mjs';
 import { openFront, webRoot, webProblems } from './web.mjs';
 
 // What a server answers while the graph cannot be served: the errors, on every path.
-function invalidHandler(graph, errors) {
+// Under roles.auth "proxy" the errors (seed, deploy file, graph) are told only to a request carrying the secret.
+function invalidHandler(graph, errors, proxy = null) {
   console.error(`graph is invalid:\n${formatErrors(errors)}`);
-  return (_, res) => {
+  return (req, res) => {
+    if (proxy && !proxy.trusted(req.headersDistinct)) { refuseProxy(res, () => {}, req.url, 'proxy_secret'); return; }
     res.writeHead(500, { 'content-type': 'text/html; charset=utf-8' });
     res.end(errorPage(null, formatErrors(errors)));
   };
 }
 
-function invalidGraphServer(graph, errors, port, host) {
-  const server = http.createServer(invalidHandler(graph, errors));
+function invalidGraphServer(graph, errors, port, host, proxy) {
+  const server = http.createServer(invalidHandler(graph, errors, proxy));
   server.listen(port, host);
   const app = { server, graph, invalid: true, ready: null };
   app.ready = Promise.resolve(app);
@@ -137,7 +139,7 @@ function requestHandler({ graph, store, perms, sess, proxy, interp, trace, regis
     res.setHeader('x-frame-options', 'SAMEORIGIN');
     res.setHeader('referrer-policy', 'same-origin');
     let url, base = '', ctx, who;
-    if (proxy && !proxy.trusted(req.headers)) { refuseProxy(res, trace, req.url, 'proxy_secret'); return; }
+    if (proxy && !proxy.trusted(req.headersDistinct)) { refuseProxy(res, trace, req.url, 'proxy_secret'); return; }
     try { url = new URL(req.url, `http://${req.headers.host}`); } catch {
       res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' }).end('Invalid request URL');
       return;
@@ -149,7 +151,7 @@ function requestHandler({ graph, store, perms, sess, proxy, interp, trace, regis
       ({ url, base } = to);
     }
     try {
-      if (proxy && !(who = await proxy.user(req.headers, store))) { refuseProxy(res, trace, url.pathname, 'proxy_identity'); return; }
+      if (proxy && !(who = await proxy.user(req.headersDistinct, store))) { refuseProxy(res, trace, url.pathname, 'proxy_identity'); return; }
       ctx = await createContext({ req, res, url, graph, store, perms, sess, who, interp, trace, registry, filesDir, fetchImpl, clock, env, graphFile, base });
       await dispatch(ctx);
     } catch (e) {
@@ -185,8 +187,8 @@ export function serve({ graphFile, dbFile, traceFile, port, host = '127.0.0.1', 
   filesDir = filesDir || path.join(dir, 'files');
   // A declared front that was never built, or whose directory would expose the app's own files.
   if (!errors.length && graph.web) errors.push(...webProblems(graphFile, graph, { dataDir: dir, filesDir }));
-  if (errors.length) return invalidGraphServer(graph, errors, port, host);
   const proxy = graph.roles?.auth === 'proxy' ? proxyIdentity(graph.roles, proxySecret) : null;
+  if (errors.length) return invalidGraphServer(graph, errors, port, host, proxy);
 
   const trace = (event) => {
     if (!traceFile) return;
@@ -196,7 +198,7 @@ export function serve({ graphFile, dbFile, traceFile, port, host = '127.0.0.1', 
   let handle = (_, res) => { res.writeHead(503); res.end(); }; // nothing listens before `ready`; the real handler replaces this
   const server = http.createServer((req, res) => handle(req, res));
   const app = { server, graph, store: null, perms: null, flusher: null, invalid: false, ready: null };
-  const refuse = (list) => { handle = invalidHandler(graph, list); app.invalid = true; server.listen(port, host); return app; };
+  const refuse = (list) => { handle = invalidHandler(graph, list, proxy); app.invalid = true; server.listen(port, host); return app; };
 
   app.ready = (async () => {
     const store = app.store = await Store.open(graph, dbFile, registry);

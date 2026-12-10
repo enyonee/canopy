@@ -65,7 +65,7 @@ export function sessions(keyFile, store = null, secure = false) {
 // The proxy hands the process a fresh secret at start (CANOPY_PROXY_SECRET) and sends it back on every request in
 // x-canopy-proxy-secret; only then are x-canopy-proxy-user/-role believed. The secrets are compared as SHA-256
 // digests in constant time, so neither their content nor their length leaks through timing. `secret` answers
-// whether a request carries it; `user` finds or creates the row of the named login and gives it the named role
+// whether a request carries it exactly once (the headers are `req.headersDistinct`: a repeated header is refused); `user` finds or creates the row of the named login and gives it the named role
 // (the header decides on every request); null user and role means the anonymous visitor, anything half-named or a
 // role outside the role field's options is refused.
 const MAX_LOGIN = 320;
@@ -75,12 +75,14 @@ export function proxyIdentity(roles, secret) {
   if (secret.length < 32) throw new Error('CANOPY_PROXY_SECRET must be at least 32 characters');
   const known = digest(secret);
   const trusted = (headers) => {
-    const sent = headers['x-canopy-proxy-secret'];
-    return typeof sent === 'string' && crypto.timingSafeEqual(digest(sent), known);
+    const sent = headers['x-canopy-proxy-secret']; // headersDistinct: a repeated header is several values, never one joined string
+    return Array.isArray(sent) && sent.length === 1 && crypto.timingSafeEqual(digest(sent[0]), known);
   };
   /** @returns {Promise<{ user: any } | null>} null: the proxy named no valid user and role */
   const user = async (headers, store) => {
-    const login = headers['x-canopy-proxy-user'], role = headers['x-canopy-proxy-role'];
+    const logins = headers['x-canopy-proxy-user'] || [], roles_ = headers['x-canopy-proxy-role'] || [];
+    if (logins.length > 1 || roles_.length > 1) return null; // a repeated header names no one
+    const login = logins[0], role = roles_[0];
     if (login === undefined && role === undefined) return { user: null };
     if (!login || login.length > MAX_LOGIN || !store.field(roles.entity, roles.role).options.includes(role)) return null;
     const [found] = await store.list(roles.entity, { where: { [roles.login]: login } });
