@@ -61,6 +61,36 @@ export function sessions(keyFile, store = null, secure = false) {
   return { sign, verify, token, start, read, end, setCookie, clearCookie };
 }
 
+// --- proxy: roles.auth "proxy", the user named by the reverse proxy that started this process ---------------------
+// The proxy hands the process a fresh secret at start (CANOPY_PROXY_SECRET) and sends it back on every request in
+// x-canopy-proxy-secret; only then are x-canopy-proxy-user/-role believed. The secrets are compared as SHA-256
+// digests in constant time, so neither their content nor their length leaks through timing. `secret` answers
+// whether a request carries it; `user` finds or creates the row of the named login and gives it the named role
+// (the header decides on every request); null user and role means the anonymous visitor, anything half-named or a
+// role outside the role field's options is refused.
+const MAX_LOGIN = 320;
+const digest = (v) => crypto.createHash('sha256').update(String(v)).digest();
+export function proxyIdentity(roles, secret) {
+  if (typeof secret !== 'string' || !secret) throw new Error('roles.auth "proxy" needs CANOPY_PROXY_SECRET: the proxy that starts Canopy sets it');
+  if (secret.length < 32) throw new Error('CANOPY_PROXY_SECRET must be at least 32 characters');
+  const known = digest(secret);
+  const trusted = (headers) => {
+    const sent = headers['x-canopy-proxy-secret'];
+    return typeof sent === 'string' && crypto.timingSafeEqual(digest(sent), known);
+  };
+  /** @returns {Promise<{ user: any } | null>} null: the proxy named no valid user and role */
+  const user = async (headers, store) => {
+    const login = headers['x-canopy-proxy-user'], role = headers['x-canopy-proxy-role'];
+    if (login === undefined && role === undefined) return { user: null };
+    if (!login || login.length > MAX_LOGIN || !store.field(roles.entity, roles.role).options.includes(role)) return null;
+    const [found] = await store.list(roles.entity, { where: { [roles.login]: login } });
+    const id = found ? found.id : await store.insert(roles.entity, { [roles.login]: login, [roles.role]: role });
+    if (found && String(found[roles.role]) !== role) await store.update(roles.entity, id, { [roles.role]: role });
+    return { user: await store.get(roles.entity, id) };
+  };
+  return { trusted, user };
+}
+
 // --- own: one or more paths, each a direct field or a one-hop "a.b" --------------
 // "author" -> [["author"]]; ["sender","recipient"] -> [["sender"],["recipient"]];
 // "profile.user" -> [["profile","user"]]. A row is owned if ANY path matches.

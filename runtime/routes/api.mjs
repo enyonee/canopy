@@ -25,8 +25,8 @@ function served(ctx) {
   const get = req.method === 'GET', post = req.method === 'POST';
   if (ctx.wantsCsv || !n) return false;
   if (a === 'openapi.json' || a === 'me') return get && n === 1;
-  if (a === 'login' || a === 'logout') return post && n === 1 && Boolean(graph.roles);
-  if (a === 'register') return post && n === 1 && Boolean(graph.roles?.register);
+  if (a === 'login' || a === 'logout') return post && n === 1 && Boolean(graph.roles) && graph.roles.auth !== 'proxy';
+  if (a === 'register') return post && n === 1 && Boolean(graph.roles?.register) && graph.roles.auth !== 'proxy';
   if (a === 'list' || a === 'dashboard') return get && n === 2;
   if (a === 'search') return get && n === 1 && Boolean(graph.search);
   if (a === 'action') return post && n === 2;

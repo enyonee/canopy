@@ -333,6 +333,23 @@ entirely — `verify/run.mjs` sets it, so an app's checks control every schedule
     owned rows only for an operation that is actually owned — a `view` granted through `all` is never narrowed.
 - Lists, dashboards and pages take `"roles": [...]`; the menu shows only what the viewer may open.
 - Routes: `/login`, `/register`, `POST /logout`. A signed-in user is shown in the header. A denied GET redirects to `/login?next=…` when anonymous, else 403.
+- `auth` (optional): `"password"` (the default, everything above) or `"proxy"`. Under `"proxy"` a reverse proxy that
+  starts Canopy signs users in, and Canopy keeps no passwords and no sessions:
+  ```json
+  "roles": { "entity": "Staff", "login": "email", "role": "role", "auth": "proxy", "anonymous": "guest",
+    "can": { "owner": "*", "manager": { "Bike": ["view", "create", "edit"] }, "guest": { "Bike": ["view"] } } }
+  ```
+  - The checker refuses `password` (`/roles/password`) and `register` (`/roles/register`), and any other required field
+    of `entity` without a default (`/roles/auth`): a user seen for the first time is created from the login and the role.
+  - The process needs `CANOPY_PROXY_SECRET` (at least 32 characters; the proxy makes a fresh random one for every start):
+    without it it does not start. Every request must carry it exactly in `x-canopy-proxy-secret`, else 401 before
+    anything else answers (the front included); a forged identity never reaches a route or the store.
+  - `x-canopy-proxy-user` (the login) and `x-canopy-proxy-role` (an option of the role field) name the user. The row of
+    that login is found, or created; its role is set from the header on every request. A role outside the options (the
+    anonymous role included), a user without a role or a role without a user is 403. Neither header is the anonymous
+    visitor: the `anonymous` role, or nothing at all without one (403, never a redirect).
+  - `/login`, `/register`, `POST /logout` and `/api/login|register|logout` answer 404 and are not in the contract; the
+    header shows the user without a sign-out button.
 
 ## Connectors, rules
 

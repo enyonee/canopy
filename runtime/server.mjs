@@ -12,7 +12,7 @@ import path from 'node:path';
 import { validate, formatErrors } from './validate.mjs';
 import { Store } from './store.mjs';
 import { DEFAULT } from './registry.mjs';
-import { permissions, sessions } from './auth.mjs';
+import { permissions, sessions, proxyIdentity } from './auth.mjs';
 import { createInterpreter } from './interp.mjs';
 import { bootstrapIdentity, bootstrapSeed } from './boot.mjs';
 import { errorPage, noticePage } from './render.mjs';
@@ -118,16 +118,26 @@ export function startFlusher({ store, graph, server, trace, noTimers, clock = sy
   return { stop, arm };
 }
 
+// roles.auth "proxy" answers a request the proxy did not send, or one naming no valid user and role, here, before
+// the front, a session or a route: nothing in the app is reached under a borrowed identity.
+const PROXY_REFUSAL = { proxy_secret: [401, 'This request did not come through the proxy.'], proxy_identity: [403, 'The proxy named no valid user and role.'] };
+function refuseProxy(res, trace, url, reason) {
+  const [status, message] = PROXY_REFUSAL[reason];
+  trace({ kind: 'denied', path: url, reason });
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' }).end(JSON.stringify({ ok: false, status, errors: [message] }));
+}
+
 // The request handler of a booted app: one request context per request, the route modules in order.
 // With "web" (runtime/web.mjs) the front answers first: its own files and the SPA fallback never open a session or
 // ask the store; what it hands back is the scaffold, under its base.
-function requestHandler({ graph, store, perms, sess, interp, trace, registry, filesDir, fetchImpl, clock, env, graphFile }) {
+function requestHandler({ graph, store, perms, sess, proxy, interp, trace, registry, filesDir, fetchImpl, clock, env, graphFile }) {
   const front = graph.web ? openFront(webRoot(graphFile, graph)) : null;
   return async (req, res) => {
     res.setHeader('x-content-type-options', 'nosniff');
     res.setHeader('x-frame-options', 'SAMEORIGIN');
     res.setHeader('referrer-policy', 'same-origin');
-    let url, base = '', ctx;
+    let url, base = '', ctx, who;
+    if (proxy && !proxy.trusted(req.headers)) { refuseProxy(res, trace, req.url, 'proxy_secret'); return; }
     try { url = new URL(req.url, `http://${req.headers.host}`); } catch {
       res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' }).end('Invalid request URL');
       return;
@@ -139,7 +149,8 @@ function requestHandler({ graph, store, perms, sess, interp, trace, registry, fi
       ({ url, base } = to);
     }
     try {
-      ctx = await createContext({ req, res, url, graph, store, perms, sess, interp, trace, registry, filesDir, fetchImpl, clock, env, graphFile, base });
+      if (proxy && !(who = await proxy.user(req.headers, store))) { refuseProxy(res, trace, url.pathname, 'proxy_identity'); return; }
+      ctx = await createContext({ req, res, url, graph, store, perms, sess, who, interp, trace, registry, filesDir, fetchImpl, clock, env, graphFile, base });
       await dispatch(ctx);
     } catch (e) {
       if (ctx && e instanceof TooBig) { trace({ kind: 'refused', message: e.message }); ctx.send(413, noticePage(graph, ctx.vc, 'Too large', e.message)); return; }
@@ -165,7 +176,9 @@ async function bootData(graph, store, graphFile, filesDir) {
 // `serve()` answers at once with `{ server, ready, ... }`; the server starts listening only after `ready`, i.e. after the
 // store is migrated and the seed is in, so the first request finds a finished database. `ready` resolves to the app
 // itself (`invalid` is then final: a seed or deploy-file error is served as the errors, on the same server).
-export function serve({ graphFile, dbFile, traceFile, port, host = '127.0.0.1', filesDir = undefined, keyFile = undefined, fetchImpl = undefined, registry = DEFAULT, pluginErrors = [], noTimers = false, clock = systemClock }) {
+// roles.auth "proxy" needs the secret its proxy started it with (`proxySecret`, CANOPY_PROXY_SECRET): without one
+// serve() throws and nothing listens.
+export function serve({ graphFile, dbFile, traceFile, port, host = '127.0.0.1', filesDir = undefined, keyFile = undefined, fetchImpl = undefined, registry = DEFAULT, pluginErrors = [], noTimers = false, clock = systemClock, proxySecret = process.env.CANOPY_PROXY_SECRET }) {
   const graph = JSON.parse(fs.readFileSync(graphFile, 'utf8'));
   const errors = [...pluginErrors, ...validate(graph, registry)];
   const dir = path.dirname(dbFile);
@@ -173,6 +186,7 @@ export function serve({ graphFile, dbFile, traceFile, port, host = '127.0.0.1', 
   // A declared front that was never built, or whose directory would expose the app's own files.
   if (!errors.length && graph.web) errors.push(...webProblems(graphFile, graph, { dataDir: dir, filesDir }));
   if (errors.length) return invalidGraphServer(graph, errors, port, host);
+  const proxy = graph.roles?.auth === 'proxy' ? proxyIdentity(graph.roles, proxySecret) : null;
 
   const trace = (event) => {
     if (!traceFile) return;
@@ -188,14 +202,14 @@ export function serve({ graphFile, dbFile, traceFile, port, host = '127.0.0.1', 
     const store = app.store = await Store.open(graph, dbFile, registry);
     store.migrations.forEach((m) => console.log(`migration: ${m}`));
     const perms = app.perms = permissions(graph, store);
-    const sess = graph.roles ? sessions(keyFile || path.join(dir, 'session.key'), store, process.env.AG_SECURE_COOKIES === '1') : null;
+    const sess = graph.roles && !proxy ? sessions(keyFile || path.join(dir, 'session.key'), store, process.env.AG_SECURE_COOKIES === '1') : null;
     let meId;
     try { meId = await bootData(graph, store, graphFile, filesDir); } catch (e) { return refuse([{ path: '/seed', message: e.message }]); }
     // The deploy file (each connector's mode) must be sound before anything is delivered.
     const env = connectorEnv(dir, graph.app);
     try { env.deploy(); } catch (e) { return refuse([{ path: '/deploy.json', message: e.message }]); }
     const interp = createInterpreter({ graph, store, registry, perms, meId, trace, fetchImpl, clock, env });
-    handle = requestHandler({ graph, store, perms, sess, interp, trace, registry, filesDir, fetchImpl, clock, env, graphFile });
+    handle = requestHandler({ graph, store, perms, sess, proxy, interp, trace, registry, filesDir, fetchImpl, clock, env, graphFile });
     startTimers(graph, interp, trace, server, noTimers);
     app.flusher = startFlusher({ store, graph, server, trace, noTimers, clock, registry, fetchImpl, env });
     server.listen(port, host);
