@@ -5,6 +5,13 @@ within the current goal. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-rele
 
 ## Unreleased
 
+- **Proxy sign-in:** `roles.auth: "proxy"` lets a reverse proxy that starts Canopy name the user and role in
+  `x-canopy-proxy-user`/`x-canopy-proxy-role`. Every request must carry the start secret `CANOPY_PROXY_SECRET`
+  exactly (else 401, compared in constant time); without the secret the process does not start. A role outside the
+  role field is 403, a request naming no one is the `anonymous` role. Canopy keeps no passwords or sessions there:
+  `/login`, `/register` and `/logout` are gone, and the checker refuses `password`, `register` and required user
+  fields without a default. `"password"` stays the default and behaves as before.
+
 ## 0.8.2 (2026-11-27)
 
 - **Security:** apply private-field rules to forms, edits, owner assignments,

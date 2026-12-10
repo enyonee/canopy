@@ -35,8 +35,11 @@ export interface Graph {
 export interface RolesSpec {
   entity: string;
   login: string;
-  password: string;
+  /** Absent under auth "proxy". */
+  password?: string;
   role: string;
+  /** "password" (the default): /login and sessions; "proxy": a trusted proxy names the user (CANOPY_PROXY_SECRET). */
+  auth?: 'password' | 'proxy';
   register?: string;
   anonymous?: string;
   can?: Record<string, '*' | Record<string, any>>;

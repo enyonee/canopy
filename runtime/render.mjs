@@ -109,9 +109,10 @@ function searchBox(graph) {
 
 function whoBox(graph, vc) {
   if (!graph.roles) return '';
-  if (!vc.user) return `<span class="who"><a href="/login">Login</a>${graph.roles.register ? '<a href="/register">Register</a>' : ''}</span>`;
+  const proxy = graph.roles.auth === 'proxy'; // the proxy signs users in and out: no links of its own here
+  if (!vc.user) return proxy ? '' : `<span class="who"><a href="/login">Login</a>${graph.roles.register ? '<a href="/register">Register</a>' : ''}</span>`;
   const name = vc.user[graph.roles.login];
-  return `<span class="who">Signed in as ${esc(name)} (${esc(vc.role)})<form method="post" action="/logout"><button type="submit">Logout</button></form></span>`;
+  return `<span class="who">Signed in as ${esc(name)} (${esc(vc.role)})${proxy ? '' : '<form method="post" action="/logout"><button type="submit">Logout</button></form>'}</span>`;
 }
 
 function navLinks(graph, vc) {
@@ -259,7 +260,7 @@ export function widgetBlock(node, opts) {
 
 export function forbiddenPage(graph, vc = anyone, message = 'You are not allowed to do this.') {
   return page(graph, { title: 'Forbidden', vc,
-    body: `<h2>Forbidden</h2><div class="card"><p class="error">${esc(message)}</p>${vc.user ? '' : '<p><a class="btn" href="/login">Login</a></p>'}</div>` });
+    body: `<h2>Forbidden</h2><div class="card"><p class="error">${esc(message)}</p>${vc.user || graph?.roles?.auth === 'proxy' ? '' : '<p><a class="btn" href="/login">Login</a></p>'}</div>` });
 }
 
 export function noticePage(graph, vc = anyone, title = 'Notice', message = '') {

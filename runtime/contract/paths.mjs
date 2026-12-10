@@ -76,7 +76,7 @@ function entityPaths(graph, fields, entity) {
 function sessionPaths(graph) {
   const r = graph.roles;
   const paths = { '/api/me': get('me', 'session', 'canopy.Me', []) };
-  if (!r) return paths;
+  if (!r || r.auth === 'proxy') return paths; // the proxy signs users in: no sign-in routes here
   paths['/api/login'] = post('login', 'session', 'canopy.Signed', [401], { type: 'object', properties: { login: { type: 'string' }, password: { type: 'string', writeOnly: true } }, required: ['login', 'password'] });
   paths['/api/logout'] = post('logout', 'session', 'canopy.Signed', [], { type: 'object' });
   if (r.register) paths['/api/register'] = post('register', 'session', 'canopy.Signed', [], ref('canopy.Register'));

@@ -147,7 +147,7 @@ const submittedOf = (api, store, interp, ownFiles) => (entity, values) => {
   return values;
 };
 
-export async function createContext({ req, res, url, graph, store, perms, sess, interp, trace, registry, filesDir, fetchImpl, clock, env, graphFile, base = '' }) {
+export async function createContext({ req, res, url, graph, store, perms, sess, who = null, interp, trace, registry, filesDir, fetchImpl, clock, env, graphFile, base = '' }) {
   const parts = url.pathname.split('/').filter(Boolean);
   const wantsCsv = parts.length > 0 && parts[parts.length - 1].endsWith('.csv');
   if (wantsCsv) parts[parts.length - 1] = parts[parts.length - 1].slice(0, -4);
@@ -167,7 +167,8 @@ export async function createContext({ req, res, url, graph, store, perms, sess, 
   // called at the exact point a route would otherwise `send(code, html)`.
   const answer = (code, html, json) => (wantsJSON ? sendJson(code, json) : send(code, html));
 
-  const user = sess ? await store.get(graph.roles.entity, await sess.read(req.headers.cookie)) : null;
+  // `who`: the user a trusted proxy named (roles.auth "proxy", server.mjs); otherwise the session's.
+  const user = who ? who.user : sess ? await store.get(graph.roles.entity, await sess.read(req.headers.cookie)) : null;
   const role = perms.enabled ? perms.roleOf(user) : null;
   const ownWhere = async (entity, op = 'view') => await perms.ownWhere(user, entity, op);
   const vc = {
@@ -185,7 +186,7 @@ export async function createContext({ req, res, url, graph, store, perms, sess, 
   const deny = (message) => {
     trace({ kind: 'denied', path: url.pathname, who: user?.id ?? null, role });
     if (wantsJSON) return sendJson(403, { ok: false, status: 403, errors: [message || 'You are not allowed to do this.'] });
-    if (perms.enabled && !user && req.method === 'GET') return redirect(`/login?next=${encodeURIComponent(url.pathname + url.search)}`);
+    if (sess && !user && req.method === 'GET') return redirect(`/login?next=${encodeURIComponent(url.pathname + url.search)}`);
     return send(403, forbiddenPage(graph, vc, message));
   };
 

@@ -12,6 +12,19 @@ function checkIdentity(graph, h) {
     for (const k of Object.keys(graph.identity.defaults || {})) h.checkField(graph.identity.entity, k, `/identity/defaults/${k}`);
 }
 
+// roles.auth "proxy": the proxy names the user, so there is no password to check and no one registers here; the row of
+// a login seen for the first time is created with the login and the role alone, so every other required field needs a
+// default.
+const AUTH = ['password', 'proxy'];
+function checkProxy(roles, h) {
+  const { err, fields } = h;
+  if (roles.password !== undefined) err('/roles/password', 'roles.auth "proxy" takes no password: the proxy signs users in', 'remove "password"');
+  if (roles.register !== undefined) err('/roles/register', 'roles.auth "proxy" takes no registration: the proxy names every user', 'remove "register"');
+  for (const [name, f] of Object.entries(fields[roles.entity]))
+    if (f.required && f.def === null && name !== roles.login && name !== roles.role)
+      err('/roles/auth', `${roles.entity}.${name} is required without a default, so a user the proxy names for the first time cannot be created`, `give it a default or make it optional`);
+}
+
 // Validates roles.entity/login/password/role and returns the option list of
 // the role field (empty if roles is absent or its own fields are invalid).
 function checkRoleFields(graph, h) {
@@ -20,6 +33,7 @@ function checkRoleFields(graph, h) {
   let roleNames = [];
   if (!roles) return roleNames;
   if (graph.identity) err('/roles', 'roles and identity cannot both be declared', 'identity is the scaffold\'s single fake user; roles replace it');
+  if (roles.auth !== undefined && !AUTH.includes(roles.auth)) err('/roles/auth', `"${roles.auth}" is not a way to sign in`, `auth: ${AUTH.join(' or ')}`);
   if (!checkEntity(roles.entity, '/roles/entity')) return roleNames;
 
   const need = (key, kinds) => {
@@ -33,9 +47,10 @@ function checkRoleFields(graph, h) {
     }
   };
   need('login', ['text']);
-  need('password', ['password']);
+  if (roles.auth === 'proxy') checkProxy(roles, h);
+  else need('password', ['password']);
   need('role', ['enum']);
-  if (roles.register !== undefined && !roleNames.includes(roles.register))
+  if (roles.register !== undefined && roles.auth !== 'proxy' && !roleNames.includes(roles.register))
     err('/roles/register', `"${roles.register}" is not a role`, `roles are the options of ${roles.entity}.${roles.role}: ${roleNames.join(', ')}`);
   if (roles.anonymous !== undefined) {
     if (roleNames.includes(roles.anonymous)) err('/roles/anonymous', `"${roles.anonymous}" is a signed-in role; the anonymous role needs its own name`, 'e.g. "guest"');
